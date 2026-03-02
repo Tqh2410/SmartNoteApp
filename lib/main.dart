@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -32,12 +34,14 @@ class Note {
   String title;
   String content;
   DateTime lastModified;
+  List<Attachment> attachments;
 
   Note({
     required this.id,
     required this.title,
     required this.content,
     required this.lastModified,
+    required this.attachments,
   });
 
   factory Note.createNew() {
@@ -47,15 +51,23 @@ class Note {
       title: '',
       content: '',
       lastModified: now,
+      attachments: <Attachment>[],
     );
   }
 
   factory Note.fromJson(Map<String, dynamic> json) {
+    final List<dynamic>? attachmentsJson =
+        json['attachments'] as List<dynamic>?;
     return Note(
       id: json['id'] as String,
       title: json['title'] as String? ?? '',
       content: json['content'] as String? ?? '',
       lastModified: DateTime.parse(json['lastModified'] as String),
+      attachments: attachmentsJson == null
+          ? <Attachment>[]
+          : attachmentsJson
+                .map((e) => Attachment.fromJson(e as Map<String, dynamic>))
+                .toList(),
     );
   }
 
@@ -65,6 +77,49 @@ class Note {
       'title': title,
       'content': content,
       'lastModified': lastModified.toIso8601String(),
+      'attachments': attachments.map((a) => a.toJson()).toList(),
+    };
+  }
+}
+
+enum AttachmentType { image, file }
+
+class Attachment {
+  final String id;
+  final String name;
+  final String path;
+  final AttachmentType type;
+  final String? base64Data;
+
+  const Attachment({
+    required this.id,
+    required this.name,
+    required this.path,
+    required this.type,
+    this.base64Data,
+  });
+
+  factory Attachment.fromJson(Map<String, dynamic> json) {
+    final String typeString = json['type'] as String? ?? 'file';
+    final AttachmentType type = typeString == 'image'
+        ? AttachmentType.image
+        : AttachmentType.file;
+    return Attachment(
+      id: json['id'] as String,
+      name: json['name'] as String? ?? '',
+      path: json['path'] as String? ?? '',
+      type: type,
+      base64Data: json['base64Data'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'path': path,
+      'type': type == AttachmentType.image ? 'image' : 'file',
+      'base64Data': base64Data,
     };
   }
 }
@@ -148,7 +203,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     if (result != null &&
-        (result.title.trim().isNotEmpty || result.content.trim().isNotEmpty)) {
+        (result.title.trim().isNotEmpty ||
+            result.content.trim().isNotEmpty ||
+            result.attachments.isNotEmpty)) {
       setState(() {
         _notes.insert(0, result);
       });
@@ -197,6 +254,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Color _colorForNote(Note note) {
     final index = note.id.hashCode.abs() % _cardColors.length;
     return _cardColors[index];
+  }
+
+  bool _noteHasImage(Note note) {
+    return note.attachments.any((a) => a.type == AttachmentType.image);
+  }
+
+  bool _noteHasFile(Note note) {
+    return note.attachments.any((a) => a.type == AttachmentType.file);
   }
 
   @override
@@ -403,25 +468,96 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const SizedBox(height: 8),
                     ],
-                    Text(
-                      note.content.trim().isEmpty
-                          ? '(Không có nội dung)'
-                          : note.content.trim(),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.black87),
+                    Builder(
+                      builder: (context) {
+                        final hasText = note.content.trim().isNotEmpty;
+                        final firstImageAttachment = note.attachments
+                            .firstWhere(
+                              (a) => a.type == AttachmentType.image,
+                              orElse: () => const Attachment(
+                                id: '',
+                                name: '',
+                                path: '',
+                                type: AttachmentType.image,
+                              ),
+                            );
+
+                        // Nếu không có nội dung text nhưng có ảnh thì hiển thị ảnh làm nội dung
+                        if (!hasText && firstImageAttachment.id.isNotEmpty) {
+                          if (firstImageAttachment.base64Data == null ||
+                              firstImageAttachment.base64Data!.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: AspectRatio(
+                              aspectRatio: 4 / 3,
+                              child: Image.memory(
+                                base64Decode(firstImageAttachment.base64Data!),
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, _, __) {
+                                  return Container(
+                                    color: Colors.grey.shade300,
+                                    alignment: Alignment.center,
+                                    child: const Icon(
+                                      Icons.broken_image,
+                                      color: Colors.grey,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          );
+                        }
+
+                        return Text(
+                          hasText ? note.content.trim() : '(Không có nội dung)',
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.black87),
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.bottomRight,
-                      child: Text(
-                        _formatDateTime(note.lastModified),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.black.withOpacity(0.6),
-                          fontWeight: FontWeight.w500,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        if (note.attachments.isNotEmpty)
+                          Row(
+                            children: [
+                              if (_noteHasImage(note))
+                                const Icon(
+                                  Icons.image,
+                                  size: 16,
+                                  color: Colors.black54,
+                                ),
+                              if (_noteHasFile(note)) ...[
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.attach_file,
+                                  size: 16,
+                                  color: Colors.black54,
+                                ),
+                              ],
+                              const SizedBox(width: 4),
+                              Text(
+                                '${note.attachments.length}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.black.withOpacity(0.6),
+                                ),
+                              ),
+                            ],
+                          ),
+                        Text(
+                          _formatDateTime(note.lastModified),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.black.withOpacity(0.6),
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ],
                 ),
@@ -447,12 +583,16 @@ class NoteEditScreen extends StatefulWidget {
 class _NoteEditScreenState extends State<NoteEditScreen> {
   late final TextEditingController _titleController;
   late final TextEditingController _contentController;
+  late final ImagePicker _imagePicker;
+  late List<Attachment> _attachments;
 
   @override
   void initState() {
     super.initState();
     _titleController = TextEditingController(text: widget.note.title);
     _contentController = TextEditingController(text: widget.note.content);
+    _imagePicker = ImagePicker();
+    _attachments = List<Attachment>.from(widget.note.attachments);
   }
 
   @override
@@ -471,7 +611,10 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
     final title = _titleController.text;
     final content = _contentController.text;
 
-    if (title.trim().isEmpty && content.trim().isEmpty && widget.isNew) {
+    if (title.trim().isEmpty &&
+        content.trim().isEmpty &&
+        _attachments.isEmpty &&
+        widget.isNew) {
       Navigator.of(context).pop<Note?>(null);
       return;
     }
@@ -481,9 +624,78 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
       title: title,
       content: content,
       lastModified: DateTime.now(),
+      attachments: _attachments,
     );
 
     Navigator.of(context).pop<Note>(updatedNote);
+  }
+
+  String _fileNameFromPath(String path) {
+    if (path.isEmpty) return '';
+    final normalized = path.replaceAll('\\', '/');
+    final int slashIndex = normalized.lastIndexOf('/');
+    if (slashIndex == -1) return normalized;
+    return normalized.substring(slashIndex + 1);
+  }
+
+  Future<void> _pickImage() async {
+    final XFile? image = await _imagePicker.pickImage(
+      source: ImageSource.gallery,
+    );
+    if (image == null) return;
+
+    final String name = _fileNameFromPath(image.path);
+    final String base64Data = base64Encode(await image.readAsBytes());
+    final Attachment attachment = Attachment(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: name.isEmpty ? 'Ảnh đính kèm' : name,
+      path: image.path,
+      type: AttachmentType.image,
+      base64Data: base64Data,
+    );
+
+    setState(() {
+      _attachments.add(attachment);
+    });
+  }
+
+  Future<void> _pickFiles() async {
+    final FilePickerResult? result = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.any,
+      withData: true,
+    );
+    if (result == null) return;
+
+    final List<Attachment> newAttachments = [];
+    for (final PlatformFile file in result.files) {
+      final String path = file.path ?? '';
+      String? base64Data;
+      if (file.bytes != null && file.bytes!.isNotEmpty) {
+        base64Data = base64Encode(file.bytes!);
+      }
+      newAttachments.add(
+        Attachment(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          name: file.name,
+          path: path,
+          type: AttachmentType.file,
+          base64Data: base64Data,
+        ),
+      );
+    }
+
+    if (newAttachments.isEmpty) return;
+
+    setState(() {
+      _attachments.addAll(newAttachments);
+    });
+  }
+
+  void _removeAttachment(String id) {
+    setState(() {
+      _attachments.removeWhere((a) => a.id == id);
+    });
   }
 
   @override
@@ -497,6 +709,18 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
             icon: const Icon(Icons.arrow_back),
             onPressed: _autoSaveAndPop,
           ),
+          actions: [
+            IconButton(
+              tooltip: 'Đính kèm ảnh',
+              icon: const Icon(Icons.image_outlined),
+              onPressed: _pickImage,
+            ),
+            IconButton(
+              tooltip: 'Đính kèm file',
+              icon: const Icon(Icons.attach_file),
+              onPressed: _pickFiles,
+            ),
+          ],
         ),
         body: SafeArea(
           child: Padding(
@@ -517,15 +741,195 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                 ),
                 const SizedBox(height: 8),
                 Expanded(
-                  child: TextField(
-                    controller: _contentController,
-                    decoration: const InputDecoration(
-                      hintText: 'Nội dung ghi chú...',
-                      border: InputBorder.none,
-                    ),
-                    keyboardType: TextInputType.multiline,
-                    maxLines: null,
-                    expands: true,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _contentController,
+                          decoration: const InputDecoration(
+                            hintText: 'Nội dung ghi chú...',
+                            border: InputBorder.none,
+                          ),
+                          keyboardType: TextInputType.multiline,
+                          maxLines: null,
+                          expands: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_attachments.isNotEmpty)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Hàng ảnh preview
+                              if (_attachments.any(
+                                (a) => a.type == AttachmentType.image,
+                              )) ...[
+                                const Text(
+                                  'Ảnh đính kèm',
+                                  style: TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 4),
+                                SizedBox(
+                                  height: 80,
+                                  child: ListView(
+                                    scrollDirection: Axis.horizontal,
+                                    children: _attachments
+                                        .where(
+                                          (a) => a.type == AttachmentType.image,
+                                        )
+                                        .map(
+                                          (a) => Padding(
+                                            padding: const EdgeInsets.only(
+                                              right: 8,
+                                            ),
+                                            child: Stack(
+                                              children: [
+                                                AspectRatio(
+                                                  aspectRatio: 1,
+                                                  child: ClipRRect(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          12,
+                                                        ),
+                                                    child: Builder(
+                                                      builder: (context) {
+                                                        if (a.base64Data ==
+                                                                null ||
+                                                            a
+                                                                .base64Data!
+                                                                .isEmpty) {
+                                                          return Container(
+                                                            color: Colors
+                                                                .grey
+                                                                .shade300,
+                                                            alignment: Alignment
+                                                                .center,
+                                                            child: const Icon(
+                                                              Icons
+                                                                  .image_outlined,
+                                                              color:
+                                                                  Colors.grey,
+                                                            ),
+                                                          );
+                                                        }
+                                                        try {
+                                                          final bytes =
+                                                              base64Decode(
+                                                                a.base64Data!,
+                                                              );
+                                                          return Image.memory(
+                                                            bytes,
+                                                            fit: BoxFit.cover,
+                                                            errorBuilder: (context, _, __) {
+                                                              return Container(
+                                                                color: Colors
+                                                                    .grey
+                                                                    .shade300,
+                                                                alignment:
+                                                                    Alignment
+                                                                        .center,
+                                                                child: const Icon(
+                                                                  Icons
+                                                                      .broken_image,
+                                                                  color: Colors
+                                                                      .grey,
+                                                                ),
+                                                              );
+                                                            },
+                                                          );
+                                                        } catch (_) {
+                                                          return Container(
+                                                            color: Colors
+                                                                .grey
+                                                                .shade300,
+                                                            alignment: Alignment
+                                                                .center,
+                                                            child: const Icon(
+                                                              Icons
+                                                                  .broken_image,
+                                                              color:
+                                                                  Colors.grey,
+                                                            ),
+                                                          );
+                                                        }
+                                                      },
+                                                    ),
+                                                  ),
+                                                ),
+                                                Positioned(
+                                                  top: 2,
+                                                  right: 2,
+                                                  child: GestureDetector(
+                                                    onTap: () =>
+                                                        _removeAttachment(a.id),
+                                                    child: Container(
+                                                      decoration:
+                                                          const BoxDecoration(
+                                                            color:
+                                                                Colors.black54,
+                                                            shape:
+                                                                BoxShape.circle,
+                                                          ),
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                            2,
+                                                          ),
+                                                      child: const Icon(
+                                                        Icons.close,
+                                                        size: 14,
+                                                        color: Colors.white,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              // Hàng chip cho tất cả file/ảnh
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: _attachments
+                                      .map(
+                                        (a) => Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
+                                          child: Chip(
+                                            avatar: Icon(
+                                              a.type == AttachmentType.image
+                                                  ? Icons.image
+                                                  : Icons.insert_drive_file,
+                                              size: 18,
+                                            ),
+                                            label: Text(
+                                              a.name,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            deleteIcon: const Icon(
+                                              Icons.close,
+                                              size: 16,
+                                            ),
+                                            onDeleted: () =>
+                                                _removeAttachment(a.id),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],
